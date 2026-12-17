@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IKEA 個人班表輸入系統</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f2;color:#29382e;font-family:Arial,"Microsoft JhengHei",sans-serif}
+header{background:#496b55;color:white;text-align:center;padding:28px 12px}header h1{margin:0 0 8px}
+main{max-width:1100px;width:96%;margin:24px auto}.panel{background:white;border:1px solid #dce5dd;border-radius:14px;padding:18px;margin-bottom:16px}
+.controls,.actions{display:flex;gap:12px;align-items:end;flex-wrap:wrap}.field{display:grid;gap:6px}label,.hint{font-size:13px;color:#718076}
+input{padding:9px;border:1px solid #cbd7cd;border-radius:8px;font:inherit}button{padding:10px 15px;border:0;border-radius:8px;font-weight:bold;cursor:pointer}
+.primary{background:#496b55;color:white}.secondary{background:#eaf1eb;color:#496b55}.danger{background:#f8ece7;color:#a54f35}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.stat{background:#f7faf7;border:1px solid #dce5dd;border-radius:10px;padding:13px}.stat small{display:block;color:#718076}.stat strong{display:block;color:#496b55;font-size:22px;margin-top:6px}
+.tablewrap{overflow-x:auto}table{width:100%;min-width:760px;border-collapse:collapse;text-align:center}th,td{border:1px solid #dce5dd;padding:10px 7px}th{background:#496b55;color:white}tbody tr:nth-child(even){background:#f7faf7}.code{width:100px;text-align:center;text-transform:uppercase}.double-wrap{display:inline-flex;align-items:center;justify-content:center;gap:6px;color:#496b55;font-size:13px;font-weight:700;white-space:nowrap}.double-pay{width:18px;height:18px;accent-color:#496b55;cursor:pointer;margin:0}
+.hint{line-height:1.8}.status{font-size:13px;color:#496b55}
+.legend{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}.legend>div{background:#f7faf7;border:1px solid #e0e8e1;border-radius:9px;padding:12px}.legend b{color:#496b55}
+@media(max-width:650px){.stats{grid-template-columns:repeat(2,1fr)}.legend{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><h1>✦ IKEA 個人班表輸入系統 ✦</h1><div>輸入班別代碼，自動計算上下班時間、工時與預估薪資</div></header>
+<main>
+<section class="panel">
+<div class="controls">
+<div class="field"><label for="period">薪資週期（每月 16 日開始）</label><input type="month" id="period"></div>
+<div class="field"><label for="rate">時薪（元）</label><input type="number" id="rate" min="0" value="196" style="width:110px"></div>
+<button class="primary" id="build">建立／切換班表</button><span class="status" id="status">資料會保存在此瀏覽器</span>
+</div>
+<p class="hint">例如選擇 2026-12，班表期間為 2026/12/16～2027/01/15。</p>
+</section>
+
+<section class="panel"><div class="stats">
+<div class="stat"><small>本期總工時</small><strong id="sumHours">0 小時</strong></div>
+<div class="stat"><small>休息總時數</small><strong id="sumBreak">0 小時</strong></div>
+<div class="stat"><small>預估薪資</small><strong id="sumPay">$0</strong></div>
+<div class="stat"><small>已排班天數</small><strong id="workDays">0 天</strong></div>
+</div></section>
+
+<section class="panel">
+<h2 style="font-size:19px;margin-top:0">每日班表</h2>
+<div class="tablewrap"><table>
+<thead><tr><th>日期</th><th>星期</th><th>班別代碼</th><th>上班時間</th><th>下班時間</th><th>休息時間</th><th>實際工時</th><th>雙倍薪</th><th>預估薪資</th></tr></thead>
+<tbody id="rows"></tbody>
+</table></div>
+<div class="legend">
+</div>
+<p class="hint">班別代碼請連續輸入，例如 184F、0M9。留白代表當天未排班。若當天適用雙倍薪，勾選「雙倍」即可；未勾選則以一般時薪計算。若代碼不符合規則，系統會顯示「代碼錯誤」。</p>
+<div class="actions"><button class="secondary" id="save">儲存班表</button><button class="secondary" id="csv">下載 CSV（Excel 可開啟）</button><button class="danger" id="clear">清除此期班表</button></div>
+</section>
+</main>
+<footer style="text-align:center;color:#718076;font-size:12px;padding:0 12px 25px">薪資為依輸入資料估算，實際以公司出勤與薪資計算為準</footer>
+
+<script>
+const $=id=>document.getElementById(id),period=$("period"),rate=$("rate"),rows=$("rows");
+const weekdays=["日","一","二","三","四","五","六"];
+const halfHourStarts={H:"08:30",I:"09:30",J:"10:30",K:"11:30",L:"12:30",M:"13:30",N:"14:30",O:"15:30",P:"16:30"};
+const durationCodes={"4":4,"5":5,"6":6,"7":7,"8":8,"9":9,"0":10,D:4.5,E:5.5,F:6.5,G:7.5,H:8.5,I:9.5,J:10.5};
+let dates=[];
+function dateKey(d){return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")}
+function storageKey(){return "ikea-roster-"+period.value}
+function parseShift(raw){
+ const code=raw.trim().toUpperCase();
+ if(!code)return null;
+ const match=code.match(/^([0-9]{2}|0?[H-P])([0-9A-J])([FH])?$/);
+ if(!match)return {bad:true};
+ const startCode=match[1],durationCode=match[2],suffix=match[3]||"";
+ let startText;
+ if(halfHourStarts[startCode.slice(-1)] && /[H-P]$/.test(startCode)){
+   startText=halfHourStarts[startCode.slice(-1)];
+ }else{
+   const hour=Number(startCode);
+   if(hour<0||hour>23)return {bad:true};
+   startText=String(hour).padStart(2,"0")+":00";
+ }
+ const duration=durationCodes[durationCode];
+ if(duration===undefined)return {bad:true};
+ const breakHours=suffix==="F"?0:suffix==="H"?0.5:1;
+ const [sh,sm]=startText.split(":").map(Number);
+ const startMinutes=sh*60+sm;
+ const endMinutes=startMinutes+duration*60;
+ const endHour=Math.floor(endMinutes/60)%24,endMin=endMinutes%60;
+ const endText=String(endHour).padStart(2,"0")+":"+String(endMin).padStart(2,"0");
+ return {startText,endText,duration,breakHours,paidHours:duration-breakHours};
+}
+function build(){
+ if(!period.value)return;
+ const [y,m]=period.value.split("-").map(Number);
+ const start=new Date(y,m-1,16),end=new Date(y,m,15);dates=[];
+ for(let d=new Date(start);d<=end;d.setDate(d.getDate()+1))dates.push(new Date(d));
+ const saved=JSON.parse(localStorage.getItem(storageKey())||"{}");
+ if(saved.rate!==undefined)rate.value=saved.rate;
+ rows.innerHTML="";
+ dates.forEach(d=>{
+  const k=dateKey(d),tr=document.createElement("tr");
+  tr.innerHTML=`<td>${k}</td><td>星期${weekdays[d.getDay()]}</td><td><input class="code" placeholder="例如 184F" maxlength="4" value="${saved[k]||""}"></td><td class="start">—</td><td class="end">—</td><td class="break">—</td><td class="hours">0</td><td><label class="double-wrap"><input class="double-pay" type="checkbox" aria-label="當日雙倍薪"><span>雙倍</span></label></td><td class="pay">$0</td>`;
+  tr.querySelector("input").addEventListener("input",()=>{calculate();save(false)});
+  const doublePay=tr.querySelector(".double-pay");
+  doublePay.checked=saved[k+"_double"] === true;
+  doublePay.addEventListener("change",()=>{calculate();save(false)});
+  rows.appendChild(tr);
+ });
+ calculate();
+}
+function calculate(){
+ let totalHours=0,totalBreak=0,totalPay=0,days=0;
+ const hourlyRate=Math.max(0,Number(rate.value)||0);
+ [...rows.children].forEach(tr=>{
+  const input=tr.querySelector(".code"),p=parseShift(input.value),mult=tr.querySelector(".double-pay").checked?2:1;
+  const start=tr.querySelector(".start"),end=tr.querySelector(".end"),br=tr.querySelector(".break"),hrs=tr.querySelector(".hours"),pay=tr.querySelector(".pay");
+  if(!p){start.textContent=end.textContent=br.textContent="—";hrs.textContent="0";pay.textContent="$0";input.style.borderColor="#cbd7cd";return}
+  if(p.bad){start.textContent="代碼錯誤";end.textContent=br.textContent=hrs.textContent=pay.textContent="—";input.style.borderColor="#c45c45";return}
+  input.style.borderColor="#cbd7cd";
+  const dailyPay=p.paidHours*hourlyRate*mult;
+  start.textContent=p.startText;end.textContent=p.endText;
+  br.textContent=p.breakHours===0?"無":p.breakHours*60+" 分鐘";
+  hrs.textContent=p.paidHours+" 小時";pay.textContent="$"+Math.round(dailyPay).toLocaleString("zh-TW");
+  totalHours+=p.paidHours;totalBreak+=p.breakHours;totalPay+=dailyPay;days++;
+ });
+ $("sumHours").textContent=totalHours+" 小時";
+ $("sumBreak").textContent=totalBreak+" 小時";
+ $("sumPay").textContent="$"+Math.round(totalPay).toLocaleString("zh-TW");
+ $("workDays").textContent=days+" 天";
+}
+function save(show=true){
+ const data={rate:Number(rate.value)||0};
+ [...rows.children].forEach((tr,i)=>{const v=tr.querySelector(".code").value.trim(),doublePay=tr.querySelector(".double-pay").checked;if(v)data[dateKey(dates[i])]=v;if(doublePay)data[dateKey(dates[i])+"_double"]=true});
+ localStorage.setItem(storageKey(),JSON.stringify(data));
+ if(show)$("status").textContent="已儲存！";
+}
+$("build").addEventListener("click",build);
+$("save").addEventListener("click",()=>save(true));
+rate.addEventListener("input",()=>{calculate();save(false)});
+period.addEventListener("change",build);
+$("clear").addEventListener("click",()=>{
+ if(confirm("確定清除此薪資週期的所有班別嗎？")){localStorage.removeItem(storageKey());build();$("status").textContent="已清除此期班表"}
+});
+$("csv").addEventListener("click",()=>{
+ const data=[["日期","星期","班別代碼","上班時間","下班時間","休息時間","實際工時","薪資倍率","預估薪資"]];
+ [...rows.children].forEach((tr,i)=>{
+  const code=tr.querySelector(".code").value.trim(),p=parseShift(code),d=dates[i],mult=tr.querySelector(".double-pay").checked?2:1;
+  data.push([dateKey(d),"星期"+weekdays[d.getDay()],code,p&&!p.bad?p.startText:"",p&&!p.bad?p.endText:"",p&&!p.bad?p.breakHours+" 小時":"",p&&!p.bad?p.paidHours:"",(mult===2?"雙倍":"一般"),p&&!p.bad?p.paidHours*(Number(rate.value)||0)*mult:""]);
+ });
+ const csv="\\uFEFF"+data.map(row=>row.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(",")).join("\\r\\n");
+ const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
+ const a=document.createElement("a");a.href=url;a.download="IKEA班表_"+period.value+".csv";a.click();URL.revokeObjectURL(url);
+});
+const now=new Date(),base=new Date(now.getFullYear(),now.getMonth()+(now.getDate()>=16?1:0),1);
+period.value=base.getFullYear()+"-"+String(base.getMonth()+1).padStart(2,"0");build();
+</script>
+</body></html>
